@@ -36,8 +36,8 @@
 
    AI visibility (each engine runs only if its key is set):
      PERPLEXITY_API_KEY   PERPLEXITY_MODEL  defaults to sonar
-     OPENAI_API_KEY       OPENAI_MODEL      defaults to gpt-4.1-mini
-     GEMINI_API_KEY       GEMINI_MODEL      defaults to gemini-2.5-flash
+     OPENAI_API_KEY       OPENAI_MODEL      defaults to gpt-6-luna
+     GEMINI_API_KEY       GEMINI_MODEL      defaults to gemini-3.5-flash-lite
      AI_PROMPTS           optional JSON array of prompt strings, replaces the defaults
      AI_COMPETITORS       optional JSON array of competitor names to count mentions of
      AI_AUDIT_CRON        defaults to 12 7 * * 1  (Mondays 07:12, before the email)
@@ -120,6 +120,20 @@ module.exports = function mountExtras(app, ctx){
     } finally { clearTimeout(t); }
   }
 
+  /* AI firms retire models every few months. From December 2026 the Gemini one
+     was gone, every question failed, and the dashboard showed the failure as 0%.
+     So each engine has a list, and moves down it when a model is refused. */
+  const working = {};
+  async function withModel(engine, models, call){
+    const order = [...new Set([working[engine]].concat(models).filter(Boolean))];
+    let last;
+    for (const m of order) {
+      try { const out = await call(m); working[engine] = m; return out; }
+      catch (e) { last = e; if (!/^(400|404) /.test(e.message)) throw e; }
+    }
+    throw last;
+  }
+
   // Each engine returns { text, sources: [url or domain] }
   const ENGINES = {
     perplexity: {
@@ -138,11 +152,12 @@ module.exports = function mountExtras(app, ctx){
       label: 'ChatGPT',
       on: () => !!process.env.OPENAI_API_KEY,
       ask: async q => {
-        const d = await postJson('https://api.openai.com/v1/responses',
-          { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY },
-          { model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-            tools: [{ type: process.env.OPENAI_SEARCH_TOOL || 'web_search' }],
-            input: q });
+        const d = await withModel('chatgpt', [process.env.OPENAI_MODEL, 'gpt-6-luna', 'gpt-6.2-sol'], model =>
+          postJson('https://api.openai.com/v1/responses',
+            { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY },
+            { model, input: q,
+              tools: [{ type: process.env.OPENAI_SEARCH_TOOL || 'web_search',
+                user_location: { type: 'approximate', country: 'GB', timezone: 'Europe/London' } }] }));
         let text = d.output_text || '';
         const sources = [];
         (d.output || []).forEach(o => (o.content || []).forEach(c => {
@@ -156,11 +171,10 @@ module.exports = function mountExtras(app, ctx){
       label: 'Gemini (Google)',
       on: () => !!process.env.GEMINI_API_KEY,
       ask: async q => {
-        const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-        const d = await postJson(
-          'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-          { 'x-goog-api-key': process.env.GEMINI_API_KEY },
-          { contents: [{ role: 'user', parts: [{ text: q }] }], tools: [{ google_search: {} }] });
+        const d = await withModel('gemini', [process.env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.8-flash'], model =>
+          postJson('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
+            { 'x-goog-api-key': process.env.GEMINI_API_KEY },
+            { contents: [{ role: 'user', parts: [{ text: q }] }], tools: [{ google_search: {} }] }));
         const cand = (d.candidates || [])[0] || {};
         const text = ((cand.content || {}).parts || []).map(p => p.text || '').join('');
         // Grounding links are Google redirect URLs; the title carries the real domain
@@ -221,13 +235,24 @@ module.exports = function mountExtras(app, ctx){
       run.ekMentions = totals.mentioned;
       run.durationSec = Math.round((Date.now() - started) / 1000);
 
-      // Keep the last 52 runs, one per week, replacing a rerun in the same week
       const store = (await storeGet('ai_citations')) || {};
+      store.lastTry = started.toISOString();
+
+      // No answers means the check failed. That is not a result of 0%, so it is
+      // never saved as one and the last real check stays up.
+      if (!totals.asked) {
+        const why = (Object.values(run.engines).find(t => t.lastError) || {}).lastError || 'no engine answered';
+        await storePut('ai_citations', { history: (store.history || []).filter(h => h.answers > 0), lastTry: store.lastTry, lastError: why });
+        console.error('AI audit got no answers:', why);
+        return { ok: false, error: why };
+      }
+
+      // Keep the last 52 runs, one per week, replacing a rerun in the same week
       let history = Array.isArray(store.history) ? store.history : [];
-      history = history.filter(h => h.week !== run.week);
+      history = history.filter(h => h.week !== run.week && h.answers > 0);
       history.push(run);
       history = history.slice(-52);
-      await storePut('ai_citations', { history });
+      await storePut('ai_citations', { history, lastTry: store.lastTry, lastError: null });
       console.log('AI audit done:', run.week, 'cited', run.citationRate + '%', 'mentioned', run.mentionRate + '%');
       return { ok: true, run };
     } catch (e) {
@@ -240,7 +265,7 @@ module.exports = function mountExtras(app, ctx){
 
   async function aiSummary(){
     const store = (await storeGet('ai_citations')) || {};
-    const history = Array.isArray(store.history) ? store.history : [];
+    const history = (Array.isArray(store.history) ? store.history : []).filter(h => h.answers > 0);
     const latest = history[history.length - 1] || null;
     const prev = history[history.length - 2] || null;
     const shareOfVoice = latest ? (() => {
@@ -251,6 +276,9 @@ module.exports = function mountExtras(app, ctx){
     })() : [];
     return {
       live: !!latest,
+      running: auditRunning,
+      lastTry: store.lastTry || null,
+      lastError: store.lastError || null,
       engines: Object.keys(ENGINES).filter(k => ENGINES[k].on()).map(k => ENGINES[k].label),
       promptCount: PROMPTS.length,
       latest: latest && {
@@ -611,6 +639,12 @@ module.exports = function mountExtras(app, ctx){
         <p id="ai-out" style="margin-top:12px"></p>
       </div>
       <div class="card">
+        <h2>Monthly ideas</h2>
+        <p>Writes a fresh set of email, blog and competitor ideas for this month. It runs by itself at the start of each month. Use this to replace the current set. Takes about three minutes.</p>
+        <a class="btn" href="#" data-act="ideas">Refresh the ideas now</a>
+        <p id="ideas-out" style="margin-top:12px"></p>
+      </div>
+      <div class="card">
         <h2>Reddit conversations</h2>
         <p>Searches Reddit for UK conversations about EK's services, then opens and checks each one. Allow up to 15 minutes.</p>
         <a class="btn" href="#" data-act="reddit">Run the Reddit scan now</a>
@@ -651,6 +685,11 @@ module.exports = function mountExtras(app, ctx){
             const j = await call('/api/weekly-email/send', 'mail-out');
             if (j) say('mail-out', j.ok ? 'Sent to ' + j.to.join(', ') + '. Check your inbox.' : (j.error || 'Not sent'), !j.ok);
           }
+          if (act === 'ideas') {
+            if (!need('ideas-out')) return;
+            const j = await call('/api/ideas/run', 'ideas-out');
+            if (j) say('ideas-out', 'Started. Give it about three minutes, then refresh this page.');
+          }
           if (act === 'reddit') {
             if (!need('reddit-out')) return;
             const j = await call('/api/reddit/run', 'reddit-out');
@@ -662,14 +701,15 @@ module.exports = function mountExtras(app, ctx){
             if (j) say('ai-out', 'Started with ' + j.engines.join(', ') + '. Give it about five minutes, then refresh this page.');
           }
         }));
-        Promise.all([fetch('/api/weekly-email/status').then(r => r.json()), fetch('/api/ai-citations.json').then(r => r.json()), fetch('/api/reddit.json').then(r => r.json())])
-          .then(([m, a, d]) => {
+        Promise.all([fetch('/api/weekly-email/status').then(r => r.json()), fetch('/api/ai-citations.json').then(r => r.json()), fetch('/api/reddit.json').then(r => r.json()), fetch('/api/ideas/status').then(r => r.json())])
+          .then(([m, a, d, i]) => {
             const lines = [
               'Weekly email to Chelsea: ' + (m.enabled ? 'ON' : 'off (turn on with WEEKLY_EMAIL_ENABLED in Render)'),
               'Email settings: ' + (m.smtpConfigured ? 'set' : 'missing'),
               'Last email sent: ' + (m.lastSent ? new Date(m.lastSent.sentAt).toLocaleString('en-GB') : 'none yet'),
               'AI engines: ' + (a.engines.join(', ') || 'none, add an API key in Render'),
-              'Latest AI check: ' + (a.latest ? new Date(a.latest.date).toLocaleString('en-GB') + ', named in ' + a.latest.mentionRate + '% and cited in ' + a.latest.citationRate + '% of answers' : 'not run yet'),
+              'Latest AI check: ' + (a.latest ? new Date(a.latest.date).toLocaleString('en-GB') + ', named in ' + a.latest.mentionRate + '% and cited in ' + a.latest.citationRate + '% of answers' : a.lastError ? 'FAILED, ' + a.lastError : 'not run yet'),
+              'Monthly ideas: ' + (i.running ? 'being written now' : i.latest ? i.latest.label + (i.lastError ? ', last refresh FAILED, ' + i.lastError : '') : i.lastError ? 'FAILED, ' + i.lastError : 'not run yet'),
               'Reddit schedule: ' + (!d.configured ? 'off, add OPENAI_API_KEY in Render' : d.scheduled ? 'ON' : 'off (turn on with REDDIT_SCAN_ENABLED in Render)'),
               'Latest Reddit scan: ' + (d.running ? 'running now' : d.lastRun ? new Date(d.lastRun.date).toLocaleString('en-GB') + ', ' + (d.lastRun.ok ? 'opened ' + d.lastRun.checked + ' and added ' + d.lastRun.added : 'FAILED, ' + d.lastRun.lastError) + '. Used ' + d.lastRun.usage.searches + ' searches' : 'not run yet')
             ];
@@ -684,6 +724,15 @@ module.exports = function mountExtras(app, ctx){
     if (!EMAIL_ON) return console.log('Weekly email skipped: WEEKLY_EMAIL_ENABLED is not true');
     sendWeekly(REPORT_TO).catch(e => console.error('Weekly email failed:', e.message));
   }, tz);
+
+  /* If this week has no real AI check yet, because the service restarted over
+     the cron or the last one failed, run it now. Once every six hours at most. */
+  setTimeout(async () => {
+    const store = (await storeGet('ai_citations')) || {};
+    const last = (store.history || []).filter(h => h.answers > 0).pop();
+    const recent = store.lastTry && Date.now() - new Date(store.lastTry) < 6 * 60 * 60 * 1000;
+    if ((!last || last.week !== isoWeekKey(new Date())) && !recent) runAudit();
+  }, +(process.env.BOOT_DELAY_MS || 60000));
 
   /* Render can restart the service across a Monday morning and miss the cron.
      On boot, if it is Monday or Tuesday after the send time and this week's
@@ -700,5 +749,5 @@ module.exports = function mountExtras(app, ctx){
     }
   }, 120000);
 
-  return { runAudit, buildEmail, sendWeekly, aiSummary };
+  return { runAudit, buildEmail, sendWeekly, aiSummary, competitors: COMPETITORS };
 };
