@@ -12,6 +12,25 @@
     { "year": 2027, "target": 400, "quarters": [75, 90, 110, 125] }
   ],
 
+  "_ideasNote": "The Ideas card is written fresh each month by ek-ideas.js. ideasThemes sets the theme for a quarter. ideasAlreadyUsed lists older ideas so they do not come round again.",
+  "ideasThemes": {
+    "2027-Q1": "dilapidations and lease end",
+    "2027-Q2": "structural engineering and residential clients, including clear guidance on fees",
+    "2027-Q3": "building safety and higher risk buildings",
+    "2027-Q4": "CAPEX planning and planned maintenance, ahead of budget season"
+  },
+  "ideasAlreadyUsed": [
+    "The CAPEX question every freeholder should be asking",
+    "What the 2026 Service Charge Index means for your budgets",
+    "A court ruling just widened building safety liability",
+    "Underinsured? Why reinstatement values matter now",
+    "A managing agent's guide to Section 20 consultation",
+    "Party wall awards explained for developers",
+    "How development monitoring protects a lender",
+    "Building Safety Act: what freeholders must do next",
+    "Dilapidations at lease end: who pays for what"
+  ],
+
   "linkedinFollowersByMonth": {
     "2025-08": 2540,
     "2025-09": 2590,

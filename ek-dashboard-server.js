@@ -1469,6 +1469,15 @@ async function buildData(){
     console.error('GA4 pull failed:', e.message);
   }
 
+  /* The year so far. Visitors are asked for as one figure, because someone who
+     came in March and again in May is one person, so the months do not add up. */
+  let yearToDate = null;
+  try {
+    const last = addDays(today, -1), y = last.getFullYear();
+    const r = await ga4Period({ key: String(y), start: y + '-01-01', end: iso(last) });
+    if (r.sessions) yearToDate = { year: y, users: r.users, sessions: Object.values(r.sources).reduce((a, b) => a + b, 0), coversTo: iso(last) };
+  } catch (e) { console.error('Year to date pull failed:', e.message); }
+
   // ---- Search Console, attached to each period ----
   let latestTerms = [];
   try {
@@ -1652,6 +1661,7 @@ async function buildData(){
   if (weeks.length)  out.weeks  = weeks;
   if (latestTerms.length) out.searchTerms = latestTerms;
   if (enquiryLog) out.enquiryLog = enquiryLog;
+  if (yearToDate) out.yearToDate = yearToDate;
   const targets = leadTargetsFrom(manual);
   if (targets.length) out.leadTargets = targets;
   if (blogs && blogs.length) out.blogs = blogs;          // live, overrides the manual list below
@@ -1944,6 +1954,7 @@ async function answerRange(rawFrom, rawTo){
    SERVE
    --------------------------------------------------------------------------- */
 const app = express();
+let ideas = null;                         // set once ek-ideas.js is loaded, below
 app.use(cors());
 
 app.get('/api/ek-dashboard.json', async (req, res) => {
@@ -1966,7 +1977,8 @@ app.get('/api/ek-dashboard.json', async (req, res) => {
       _diag: cache._diag || null
     });
   }
-  res.json(cache);
+  const fresh = ideas && ideas.current();
+  res.json(fresh ? Object.assign({}, cache, { ideas: fresh }) : cache);
 });
 
 // What the last refresh actually managed. Open this first whenever a tab looks
@@ -2338,12 +2350,17 @@ app.get('/health', (_req, res) => res.send('ok'));
    EXTRAS: weekly LinkedIn email and the live AI visibility audit.
    Everything is in ek-extras.js, see the notes at the top of that file.
    --------------------------------------------------------------------------- */
-require('./ek-extras')(app, {
+const extras = require('./ek-extras')(app, {
   cron, liGet, storeGet, storePut, readManual, page,
   getCache: () => cache,
   getLinkedIn: () => ({ token: LI_TOKEN, org: LI_ORG_URN }),
   loadLinkedInToken: loadSavedLinkedInToken
 });
+
+/* ---------------------------------------------------------------------------
+   IDEAS: a fresh set every month. Everything is in ek-ideas.js.
+   --------------------------------------------------------------------------- */
+ideas = require('./ek-ideas')(app, { cron, storeGet, storePut, readManual, getCache: () => cache, competitors: extras.competitors });
 
 /* ---------------------------------------------------------------------------
    REDDIT: UK conversations about EK's services, for the Reddit tab.
