@@ -1233,6 +1233,13 @@ const AUTO_EVENTS = {
 const AI_SOURCE_REGEX = process.env.AI_SOURCE_REGEX ||
   '.*(chatgpt|openai|perplexity|gemini\\.google|bard\\.google|copilot|claude\\.ai|anthropic|you\\.com|poe\\.com|deepseek|mistral|phind).*';
 
+/* The day the enquiry snippets were confirmed live. Nothing before it is
+   counted, so every total means the same thing: enquiries since recording
+   began. It is a fixed date rather than the first event in the feed, because
+   the feed only reaches back thirteen months and would slide forward. */
+const ENQUIRY_START = /^\d{4}-\d{2}-\d{2}$/.test(process.env.ENQUIRY_START || '')
+  ? process.env.ENQUIRY_START : '2026-08-27';
+
 const ymd = s => s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
 
 function spanOf(ranges){
@@ -1347,35 +1354,76 @@ async function gscAiAppearance(webmasters, period){
   return { impressions, clicks, labels };
 }
 
+/* Enquiries in one day.
+   generate_lead and form_submit both fire for the same form, so they are never
+   added together. The larger of the two is used, day by day. It used to be
+   "any generate_lead at all wins", which meant the single one recorded in late
+   October hid the other forms: October showed 30 enquiries instead of 72. */
+function enquiriesOn(events, day){
+  const e = (day >= ENQUIRY_START && events.byDay[day]) || {};
+  return {
+    email:  e.email_click   || 0,
+    phone:  e.phone_click   || 0,
+    lead:   e.generate_lead || 0,
+    submit: e.form_submit   || 0,
+    form:   Math.max(e.generate_lead || 0, e.form_submit || 0)
+  };
+}
+
+/* Every month since recording began. The dashboard's yearly totals and the
+   lead target are read from this, not from the thirteen month feed, so the
+   early months never drop off the end. */
+function enquiryLogFrom(events, lastDay){
+  const months = {};
+  eachDay({ start: ENQUIRY_START, end: lastDay }, day => {
+    const key = day.slice(0, 7);
+    const m = months[key] = months[key] || { key, form: 0, phone: 0, email: 0, total: 0, from: day, to: day };
+    const e = enquiriesOn(events, day);
+    m.form += e.form; m.phone += e.phone; m.email += e.email;
+    m.total += e.form + e.phone + e.email;
+    m.to = day;
+  });
+  const list = Object.values(months);
+  list.forEach(m => {
+    const [y, mo] = m.key.split('-').map(Number);
+    m.partial = +m.to.slice(8) < new Date(y, mo, 0).getDate();      // still running
+  });
+  return { start: ENQUIRY_START, coversTo: lastDay, total: list.reduce((a, m) => a + m.total, 0), months: list };
+}
+
+// Yearly lead targets, from leadTargets in manual.json
+function leadTargetsFrom(manual){
+  return (Array.isArray(manual.leadTargets) ? manual.leadTargets : [])
+    .filter(t => t && Number.isInteger(t.year) && t.target > 0)
+    .map(t => ({ year: t.year, target: t.target,
+      quarters: Array.isArray(t.quarters) && t.quarters.length === 4 && t.quarters.every(q => q > 0) ? t.quarters : null }));
+}
+
 function applyEnquiries(periods, events, ai){
   periods.forEach(p => {
     if (!p._range) return;
-    let email = 0, form = 0, phone = 0, submit = 0, aiSess = 0;
+    let email = 0, form = 0, phone = 0, submit = 0, counted = 0, aiSess = 0;
     eachDay(p._range, day => {
-      const e = events.byDay[day];
-      if (e) {
-        email  += e.email_click   || 0;
-        form   += e.generate_lead || 0;
-        phone  += e.phone_click   || 0;
-        submit += e.form_submit   || 0;
-      }
+      const e = enquiriesOn(events, day);
+      email   += e.email;
+      form    += e.lead;
+      phone   += e.phone;
+      submit  += e.submit;
+      counted += e.form;
       aiSess += ai.byDay[day] || 0;
     });
 
     // No measurement before the snippets went live. Leave the fields off.
-    const tracked = events.firstSeen && p._range.end >= events.firstSeen;
+    const tracked = p._range.end >= ENQUIRY_START;
     if (tracked) {
       p.emailClicks = email;
       p.formLeads   = form;
       p.formSubmits = submit;
       p.phoneClicks = phone;
       p.callClicks  = phone;                  // both names, see the note below
-      // A flat zero from generate_lead is the snippet not firing, not an
-      // absence of enquiries, so a real form_submit count stands in for it.
-      // Same rule the dashboard applies, kept identical here so the server
-      // total and the card total can never disagree.
-      p.enquiries   = email + (form > 0 ? form : submit) + phone;
-      if (p._range.start < events.firstSeen) p.enquiryPartial = true;
+      p.formsCounted = counted;               // the one the dashboard shows
+      p.enquiries   = email + counted + phone;
+      if (p._range.start < ENQUIRY_START) p.enquiryPartial = true;
     }
     p.aiSessions = aiSess;
   });
@@ -1452,6 +1500,7 @@ async function buildData(){
     console.error('GSC pull failed:', e.message);
   }
   // ---- Enquiry events and AI visibility ----
+  let enquiryLog = null;
   try {
     const live = months.concat(weeks).filter(p => p._range);
     if (!live.length) throw new Error('no periods were built, so there is nothing to attach events to');
@@ -1462,6 +1511,12 @@ async function buildData(){
       ga4AiSessions(ranges)
     ]);
     applyEnquiries(live, events, ai);
+
+    // The full log, asked for separately as it reaches further back than the feed
+    const lastDay = iso(addDays(today, -1));
+    if (lastDay >= ENQUIRY_START) {
+      enquiryLog = enquiryLogFrom(await ga4EnquiryEvents([{ start: ENQUIRY_START, end: lastDay }]), lastDay);
+    }
 
     // AI impressions, if Search Console ever exposes them
     let appearanceLabels = [];
@@ -1596,6 +1651,9 @@ async function buildData(){
   if (months.length) out.months = months;
   if (weeks.length)  out.weeks  = weeks;
   if (latestTerms.length) out.searchTerms = latestTerms;
+  if (enquiryLog) out.enquiryLog = enquiryLog;
+  const targets = leadTargetsFrom(manual);
+  if (targets.length) out.leadTargets = targets;
   if (blogs && blogs.length) out.blogs = blogs;          // live, overrides the manual list below
   if (gbp.ok) {
     out.gbpByPeriod = gbp.byPeriod;                      // live, overrides the manual list below
@@ -1637,7 +1695,7 @@ async function buildData(){
     ga4: diag.ga4.ok ? `${diag.ga4.months} months, ${diag.ga4.weeks} weeks` : 'FAILED: ' + diag.ga4.error,
     gsc: diag.gsc.ok ? `${diag.gsc.periodsWithTerms} periods with terms` : 'FAILED: ' + diag.gsc.error,
    events: diag.events.ok
-      ? `${diag.events.periods} periods, tracking from ${diag.events.firstSeen}`
+      ? `${diag.events.periods} periods, tracking from ${ENQUIRY_START}`
       : 'not live: ' + diag.events.error,
     blogs: diag.blogs.ok ? `${diag.blogs.count} articles` : 'FAILED: ' + diag.blogs.error,
     gbp: diag.gbp.ok ? `${diag.gbp.periods} periods across ${diag.gbp.listings} listing${diag.gbp.listings===1?'':'s'}` : 'not live: ' + diag.gbp.error,
@@ -1712,6 +1770,8 @@ async function refresh(){
       console.error('Refresh produced no periods, keeping the previous cache');
       cache = Object.assign({}, cache, { _diag: next._diag });
     } else {
+      // A failed events pull must not blank the running total
+      if (!next.enquiryLog && cache.enquiryLog) next.enquiryLog = cache.enquiryLog;
       cache = next;
       delete cache._servedFrom;
       await saveCache(cache);
@@ -1790,13 +1850,6 @@ function followersAt(endISO, today){
   return best ? best.linkedinFollowers : 0;
 }
 
-// When the enquiry snippets went live. A short range cannot see this for
-// itself, so it comes from the last full build.
-function trackingStart(seenInRange){
-  const saved = String((cache._diag && cache._diag.events) || '').match(/tracking from (\d{4}-\d{2}-\d{2})/);
-  return [seenInRange, diag.events.firstSeen, saved && saved[1]].filter(Boolean).sort()[0] || null;
-}
-
 async function buildRange(from, to, today){
   const days = Math.round((to - from) / 86400000) + 1;   // rounded, so a clock change is harmless
   const make = (key, label, short, start, end) => ({
@@ -1814,12 +1867,11 @@ async function buildRange(from, to, today){
   try {
     const ranges = periods.map(p => p._range);
     const [events, ai] = await Promise.all([ga4EnquiryEvents(ranges), ga4AiSessions(ranges)]);
-    events.firstSeen = trackingStart(events.firstSeen);
     applyEnquiries(periods, events, ai);
     // Tracking began part way through the earlier dates, so its count is short
     // and setting the new one against it would show growth that did not happen.
     if (periods[1].enquiryPartial) {
-      ['emailClicks', 'formLeads', 'formSubmits', 'phoneClicks', 'callClicks', 'enquiries']
+      ['emailClicks', 'formLeads', 'formSubmits', 'formsCounted', 'phoneClicks', 'callClicks', 'enquiries']
         .forEach(k => { delete periods[1][k]; });
     }
   } catch (e) {
