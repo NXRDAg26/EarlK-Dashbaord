@@ -2144,6 +2144,12 @@ require('./ek-extras')(app, {
   loadLinkedInToken: loadSavedLinkedInToken
 });
 
+/* ---------------------------------------------------------------------------
+   REDDIT: UK conversations about EK's services, for the Reddit tab.
+   Everything is in ek-reddit.js, see the notes at the top of that file.
+   --------------------------------------------------------------------------- */
+require('./ek-reddit')(app, { cron, storeGet, storePut });
+
 // Row counts for the three newer boards, handy when a tab looks empty
 app.get('/api/status/boards', async (_req, res) => {
   if (!eventsPool) return res.json({ db: false });
