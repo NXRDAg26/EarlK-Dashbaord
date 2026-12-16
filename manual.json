@@ -7,6 +7,11 @@
 
   "_followersNote": "The dashboard reads linkedinFollowers off every period for the KPI, its change chip and its sparkline. Add a month here as it closes. Weeks inherit their month automatically, so linkedinFollowersByWeek only needs filling if you want the KPI to move week on week rather than step once a month. Any period with no figure carries forward the last one known, so there are never zeros on the chart. When a LinkedIn token is set the newest period is overwritten with the live count.",
 
+  "_leadTargetsNote": "Yearly targets for website enquiries: forms, phone clicks and email clicks added together. Quarters are optional and should add up to the target. Add a line here for 2028 when it is agreed.",
+  "leadTargets": [
+    { "year": 2027, "target": 400, "quarters": [75, 90, 110, 125] }
+  ],
+
   "linkedinFollowersByMonth": {
     "2025-08": 2540,
     "2025-09": 2590,
