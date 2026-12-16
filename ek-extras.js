@@ -611,6 +611,12 @@ module.exports = function mountExtras(app, ctx){
         <p id="ai-out" style="margin-top:12px"></p>
       </div>
       <div class="card">
+        <h2>Reddit conversations</h2>
+        <p>Searches Reddit for UK conversations about EK's services, then opens and checks each one. Allow up to 15 minutes.</p>
+        <a class="btn" href="#" data-act="reddit">Run the Reddit scan now</a>
+        <p id="reddit-out" style="margin-top:12px"></p>
+      </div>
+      <div class="card">
         <h2>Weekly LinkedIn email</h2>
         <p>See the email as it would look this week, or send a test to james@nx-rd.com only. Nothing goes to Chelsea from here.</p>
         <a class="btn grey" href="#" data-act="preview">Preview the email</a>
@@ -645,20 +651,27 @@ module.exports = function mountExtras(app, ctx){
             const j = await call('/api/weekly-email/send', 'mail-out');
             if (j) say('mail-out', j.ok ? 'Sent to ' + j.to.join(', ') + '. Check your inbox.' : (j.error || 'Not sent'), !j.ok);
           }
+          if (act === 'reddit') {
+            if (!need('reddit-out')) return;
+            const j = await call('/api/reddit/run', 'reddit-out');
+            if (j) say('reddit-out', 'Started. Give it up to 15 minutes, then refresh this page.');
+          }
           if (act === 'ai') {
             if (!need('ai-out')) return;
             const j = await call('/api/ai-citations/run', 'ai-out');
             if (j) say('ai-out', 'Started with ' + j.engines.join(', ') + '. Give it about five minutes, then refresh this page.');
           }
         }));
-        Promise.all([fetch('/api/weekly-email/status').then(r => r.json()), fetch('/api/ai-citations.json').then(r => r.json())])
-          .then(([m, a]) => {
+        Promise.all([fetch('/api/weekly-email/status').then(r => r.json()), fetch('/api/ai-citations.json').then(r => r.json()), fetch('/api/reddit.json').then(r => r.json())])
+          .then(([m, a, d]) => {
             const lines = [
               'Weekly email to Chelsea: ' + (m.enabled ? 'ON' : 'off (turn on with WEEKLY_EMAIL_ENABLED in Render)'),
               'Email settings: ' + (m.smtpConfigured ? 'set' : 'missing'),
               'Last email sent: ' + (m.lastSent ? new Date(m.lastSent.sentAt).toLocaleString('en-GB') : 'none yet'),
               'AI engines: ' + (a.engines.join(', ') || 'none, add an API key in Render'),
-              'Latest AI check: ' + (a.latest ? new Date(a.latest.date).toLocaleString('en-GB') + ', named in ' + a.latest.mentionRate + '% and cited in ' + a.latest.citationRate + '% of answers' : 'not run yet')
+              'Latest AI check: ' + (a.latest ? new Date(a.latest.date).toLocaleString('en-GB') + ', named in ' + a.latest.mentionRate + '% and cited in ' + a.latest.citationRate + '% of answers' : 'not run yet'),
+              'Reddit schedule: ' + (!d.configured ? 'off, add OPENAI_API_KEY in Render' : d.scheduled ? 'ON' : 'off (turn on with REDDIT_SCAN_ENABLED in Render)'),
+              'Latest Reddit scan: ' + (d.running ? 'running now' : d.lastRun ? new Date(d.lastRun.date).toLocaleString('en-GB') + ', ' + (d.lastRun.ok ? 'opened ' + d.lastRun.checked + ' and added ' + d.lastRun.added : 'FAILED, ' + d.lastRun.lastError) + '. Used ' + d.lastRun.usage.searches + ' searches' : 'not run yet')
             ];
             document.getElementById('state').innerHTML = lines.map(l => l.replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('<br>');
           }).catch(() => say('state', 'Could not load the current state.', true));
