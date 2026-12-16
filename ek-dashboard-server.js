@@ -1746,13 +1746,162 @@ if (SELF_URL) {
 }
 
 /* ---------------------------------------------------------------------------
+   EXACT DATE RANGES
+   ---------------------------------------------------------------------------
+   The dashboard's date boxes ask for ?from=YYYY-MM-DD&to=YYYY-MM-DD and expect
+   { period, previous } back. Nothing here read those dates, so the dashboard
+   fell back to adding up whole months: 18 Nov to 15 Dec was really showing
+   1 Nov to 15 Dec against the whole of September and October.
+
+   The range is measured from Google for the dates asked for, against the same
+   number of days immediately before them. It ends at yesterday at the latest,
+   because today is still being written. If GA4 cannot be read the answer is an
+   error rather than a guess, and the dashboard then uses its whole month view
+   and says so.
+
+   The address is public, so answers are kept for an hour and the number of new
+   ranges built in ten minutes is capped, to protect the Google quota.
+   --------------------------------------------------------------------------- */
+const RANGE_MAX_DAYS  = 731;
+const RANGE_KEEP_MS   = 60 * 60 * 1000;
+const RANGE_KEEP_MAX  = 100;
+const RANGE_WINDOW_MS = 10 * 60 * 1000;
+const RANGE_PER_WINDOW = Math.max(1, +(process.env.RANGE_PER_WINDOW || 30));
+const rangeAnswers = new Map();    // "from|to" -> { at, promise }
+let   rangeBuilds  = [];           // when each recent build started
+
+function readDay(v){
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+  const d = new Date(v + 'T00:00:00');
+  return (!isNaN(d) && iso(d) === v) ? d : null;       // refuses 31 February
+}
+
+// Follower counts are only held per month and per week, so a range takes the
+// newest one that had finished, or been counted, by its last day. Dates before
+// the first count take that first count, the same as the monthly view.
+function followersAt(endISO, today){
+  const ends = {};
+  buildMonthPeriods(today, MONTHS_BACK).concat(buildWeekPeriods(today, WEEKS_BACK))
+    .forEach(p => { ends[p.key] = p.end; });
+  const known = (cache.months || []).concat(cache.weeks || [])
+    .filter(p => p.linkedinFollowers && ends[p.key])
+    .sort((a, b) => ends[a.key] < ends[b.key] ? -1 : 1);
+  const best = known.filter(p => ends[p.key] <= endISO).pop() || known[0];
+  return best ? best.linkedinFollowers : 0;
+}
+
+// When the enquiry snippets went live. A short range cannot see this for
+// itself, so it comes from the last full build.
+function trackingStart(seenInRange){
+  const saved = String((cache._diag && cache._diag.events) || '').match(/tracking from (\d{4}-\d{2}-\d{2})/);
+  return [seenInRange, diag.events.firstSeen, saved && saved[1]].filter(Boolean).sort()[0] || null;
+}
+
+async function buildRange(from, to, today){
+  const days = Math.round((to - from) / 86400000) + 1;   // rounded, so a clock change is harmless
+  const make = (key, label, short, start, end) => ({
+    key, label, short, start: iso(start), end: iso(end), daysInPeriod: days
+  });
+  const asked = [
+    make('range', days === 1 ? dateLabel(from) : weekLabel(from, to), 'this range', from, to),
+    make('range-prev', 'The period before', 'the period before', addDays(from, -days), addDays(from, -1))
+  ];
+
+  // Without the traffic figures there is no answer, so this one may throw
+  const periods = await Promise.all(asked.map(ga4Period));
+  const problems = [];
+
+  try {
+    const ranges = periods.map(p => p._range);
+    const [events, ai] = await Promise.all([ga4EnquiryEvents(ranges), ga4AiSessions(ranges)]);
+    events.firstSeen = trackingStart(events.firstSeen);
+    applyEnquiries(periods, events, ai);
+    // Tracking began part way through the earlier dates, so its count is short
+    // and setting the new one against it would show growth that did not happen.
+    if (periods[1].enquiryPartial) {
+      ['emailClicks', 'formLeads', 'formSubmits', 'phoneClicks', 'callClicks', 'enquiries']
+        .forEach(k => { delete periods[1][k]; });
+    }
+  } catch (e) {
+    problems.push('enquiries and AI visits: ' + e.message);
+  }
+
+  try {
+    const webmasters = gscClient();
+    const terms = await Promise.all(asked.map(p => gscPeriod(webmasters, p, GSC_ROWS)));
+    periods.forEach((p, i) => {
+      if (terms[i].length) p.searchTerms = terms[i];
+      if (gscIncomplete(asked[i], today)) p.searchPartial = true;
+    });
+  } catch (e) {
+    problems.push('search terms: ' + e.message);
+  }
+
+  periods.forEach(p => {
+    p.linkedinFollowers = followersAt(p._range.end, today);
+    p.coversFrom = p._range.start;
+    p.coversTo   = p._range.end;
+    delete p._range;
+  });
+  if (problems.length) console.error('Range', asked[0].start, asked[0].end, 'is missing', problems.join('; '));
+
+  // A site with no traffic at all in the earlier dates has nothing to compare with
+  return { period: periods[0], previous: periods[1].sessions ? periods[1] : null,
+           generatedAt: new Date().toISOString(), problems };
+}
+
+async function answerRange(rawFrom, rawTo){
+  const bad = error => ({ status: 400, body: { error } });
+  const from = readDay(rawFrom);
+  let   to   = readDay(rawTo);
+  if (!from || !to) return bad('from and to are both needed, as YYYY-MM-DD');
+  const today = startOfDay(new Date());
+  const yesterday = addDays(today, -1);
+  if (to > yesterday) to = yesterday;
+  if (from > to) return bad('from must be a finished day, on or before to');
+  if (Math.round((to - from) / 86400000) + 1 > RANGE_MAX_DAYS) return bad('the range can be at most two years');
+
+  const key = iso(from) + '|' + iso(to);
+  const now = Date.now();
+  for (const [k, v] of rangeAnswers) if (now - v.at > RANGE_KEEP_MS) rangeAnswers.delete(k);
+
+  let hit = rangeAnswers.get(key);
+  if (!hit) {
+    rangeBuilds = rangeBuilds.filter(t => now - t < RANGE_WINDOW_MS);
+    if (rangeBuilds.length >= RANGE_PER_WINDOW) {
+      return { status: 429, body: { error: 'too many new date ranges at once, try again in a few minutes' } };
+    }
+    rangeBuilds.push(now);
+    hit = { at: now, promise: buildRange(from, to, today) };
+    rangeAnswers.set(key, hit);
+    if (rangeAnswers.size > RANGE_KEEP_MAX) rangeAnswers.delete(rangeAnswers.keys().next().value);
+  }
+  const forget = () => { if (rangeAnswers.get(key) === hit) rangeAnswers.delete(key); };
+  try {
+    const body = await hit.promise;
+    if (body.problems.length) forget();                  // incomplete, so try afresh next time
+    return { status: 200, body };
+  } catch (e) {
+    forget();
+    console.error('Range ' + key + ' failed:', e.message);
+    return { status: 502, body: { error: 'Google Analytics could not be read for those dates' } };
+  }
+}
+
+/* ---------------------------------------------------------------------------
    SERVE
    --------------------------------------------------------------------------- */
 const app = express();
 app.use(cors());
 
-app.get('/api/ek-dashboard.json', (_req, res) => {
+app.get('/api/ek-dashboard.json', async (req, res) => {
   res.set('Cache-Control', 'no-store');
+  // With from and to this answers for those exact dates. Without them it is
+  // the ordinary monthly and weekly payload, exactly as before.
+  if (req.query.from !== undefined || req.query.to !== undefined) {
+    const { status, body } = await answerRange(req.query.from, req.query.to);
+    return res.status(status).json(body);
+  }
   // An empty payload is now said out loud rather than being sent as if it were
   // a normal answer, so the dashboard can flag it instead of quietly showing
   // the placeholder figures held in its own file.
