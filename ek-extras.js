@@ -62,10 +62,11 @@ const DEFAULT_PROMPTS = [
   'How do I choose a building surveyor for a dilapidations claim, and which firms are well regarded?'
 ];
 
-const DEFAULT_COMPETITORS = [
-  'Ridge', 'Watts', 'Malcolm Hollis', 'Innovus', 'Anstey Horne', 'Pellings',
-  'Bennington Green', 'Hurst Peirce', 'Harris Associates', 'SRVO', 'Murray Burrell', 'Project and Co'
-];
+// The firms and how each is recognised live in one place, ek-competition.js
+const { RIVALS, RENAMED } = require('./ek-competition');
+const DEFAULT_COMPETITORS = RIVALS.map(f => f.name);
+const matcher = name => (RIVALS.find(f => f.name === name) || {}).rx
+  || new RegExp('\\b' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
 
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -210,12 +211,9 @@ module.exports = function mountExtras(app, ctx){
             if (cited) tally.cited++;
             if (mentioned) tally.mentioned++;
             domains.forEach(d => { run.domains[d] = (run.domains[d] || 0) + 1; });
-            COMPETITORS.forEach(c => {
-              if (new RegExp('\\b' + c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(text)) {
-                run.competitors[c] = (run.competitors[c] || 0) + 1;
-              }
-            });
-            run.prompts.push({ engine: eng, prompt: q, cited, mentioned, sources: domains.slice(0, 8) });
+            const rivals = COMPETITORS.filter(c => matcher(c).test(text));
+            rivals.forEach(c => { run.competitors[c] = (run.competitors[c] || 0) + 1; });
+            run.prompts.push({ engine: eng, prompt: q, cited, mentioned, rivals, sources: domains.slice(0, 8) });
           } catch (e) {
             tally.errors++;
             tally.lastError = e.message.slice(0, 200);
@@ -269,7 +267,8 @@ module.exports = function mountExtras(app, ctx){
     const latest = history[history.length - 1] || null;
     const prev = history[history.length - 2] || null;
     const shareOfVoice = latest ? (() => {
-      const counts = Object.assign({ 'Earl Kendrick': latest.ekNamed || 0 }, latest.competitors || {});
+      const counts = { 'Earl Kendrick': latest.ekNamed || 0 };
+      Object.entries(latest.competitors || {}).forEach(([n, v]) => { const k = RENAMED[n] || n; counts[k] = (counts[k] || 0) + v; });
       const total = Object.values(counts).reduce((a, b) => a + b, 0);
       return Object.entries(counts).sort((a, b) => b[1] - a[1])
         .map(([name, n]) => ({ name, mentions: n, share: pct(n, total), isEk: name === 'Earl Kendrick' }));
@@ -645,6 +644,12 @@ module.exports = function mountExtras(app, ctx){
         <p id="ideas-out" style="margin-top:12px"></p>
       </div>
       <div class="card">
+        <h2>Competition</h2>
+        <p>Updates the Competition tab: Google positions, what competitors have published, their news and, with an Ahrefs key, their authority and rankings. Google and published articles refresh by themselves every morning, the rest every Monday. Takes about four minutes.</p>
+        <a class="btn" href="#" data-act="competition">Refresh the competition figures now</a>
+        <p id="competition-out" style="margin-top:12px"></p>
+      </div>
+      <div class="card">
         <h2>Reddit conversations</h2>
         <p>Searches Reddit for UK conversations about EK's services, then opens and checks each one. Allow up to 15 minutes.</p>
         <a class="btn" href="#" data-act="reddit">Run the Reddit scan now</a>
@@ -690,6 +695,11 @@ module.exports = function mountExtras(app, ctx){
             const j = await call('/api/ideas/run', 'ideas-out');
             if (j) say('ideas-out', 'Started. Give it about three minutes, then refresh this page.');
           }
+          if (act === 'competition') {
+            if (!need('competition-out')) return;
+            const j = await call('/api/competition/run', 'competition-out');
+            if (j) say('competition-out', 'Started. Give it about four minutes, then refresh this page.');
+          }
           if (act === 'reddit') {
             if (!need('reddit-out')) return;
             const j = await call('/api/reddit/run', 'reddit-out');
@@ -701,8 +711,9 @@ module.exports = function mountExtras(app, ctx){
             if (j) say('ai-out', 'Started with ' + j.engines.join(', ') + '. Give it about five minutes, then refresh this page.');
           }
         }));
-        Promise.all([fetch('/api/weekly-email/status').then(r => r.json()), fetch('/api/ai-citations.json').then(r => r.json()), fetch('/api/reddit.json').then(r => r.json()), fetch('/api/ideas/status').then(r => r.json())])
-          .then(([m, a, d, i]) => {
+        Promise.all([fetch('/api/weekly-email/status').then(r => r.json()), fetch('/api/ai-citations.json').then(r => r.json()), fetch('/api/reddit.json').then(r => r.json()), fetch('/api/ideas/status').then(r => r.json()), fetch('/api/competition.json').then(r => r.json())])
+          .then(([m, a, d, i, c]) => {
+            const bad = Object.entries((c.status || {}).errors || {}).filter(e => e[1]).map(e => e[0] + ' FAILED, ' + e[1]);
             const lines = [
               'Weekly email to Chelsea: ' + (m.enabled ? 'ON' : 'off (turn on with WEEKLY_EMAIL_ENABLED in Render)'),
               'Email settings: ' + (m.smtpConfigured ? 'set' : 'missing'),
@@ -710,6 +721,8 @@ module.exports = function mountExtras(app, ctx){
               'AI engines: ' + (a.engines.join(', ') || 'none, add an API key in Render'),
               'Latest AI check: ' + (a.latest ? new Date(a.latest.date).toLocaleString('en-GB') + ', named in ' + a.latest.mentionRate + '% and cited in ' + a.latest.citationRate + '% of answers' : a.lastError ? 'FAILED, ' + a.lastError : 'not run yet'),
               'Monthly ideas: ' + (i.running ? 'being written now' : i.latest ? i.latest.label + (i.lastError ? ', last refresh FAILED, ' + i.lastError : '') : i.lastError ? 'FAILED, ' + i.lastError : 'not run yet'),
+              'Competition: ' + (c.running ? 'refreshing now' : c.search ? 'Google checked ' + new Date(c.search.at).toLocaleString('en-GB') : 'waiting for its first check') + (bad.length ? '. ' + bad.join('. ') : ''),
+              'Ahrefs: ' + (!c.status || !c.status.ahrefsKey ? 'no key yet, add AHREFS_API_KEY in Render' : c.authority ? 'ratings for ' + c.authority.rows.length + ' firms' + (c.status.paidError ? '. Rankings not available: ' + c.status.paidError : ', rankings on') : 'key added, waiting for the first check'),
               'Reddit schedule: ' + (!d.configured ? 'off, add OPENAI_API_KEY in Render' : d.scheduled ? 'ON' : 'off (turn on with REDDIT_SCAN_ENABLED in Render)'),
               'Latest Reddit scan: ' + (d.running ? 'running now' : d.lastRun ? new Date(d.lastRun.date).toLocaleString('en-GB') + ', ' + (d.lastRun.ok ? 'opened ' + d.lastRun.checked + ' and added ' + d.lastRun.added : 'FAILED, ' + d.lastRun.lastError) + '. Used ' + d.lastRun.usage.searches + ' searches' : 'not run yet')
             ];
@@ -749,5 +762,5 @@ module.exports = function mountExtras(app, ctx){
     }
   }, 120000);
 
-  return { runAudit, buildEmail, sendWeekly, aiSummary, competitors: COMPETITORS };
+  return { runAudit, buildEmail, sendWeekly, aiSummary, isoWeekKey, competitors: COMPETITORS };
 };

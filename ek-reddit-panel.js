@@ -73,7 +73,7 @@ body.nxrd-view #panel-reddit .rd-nxrd{display:block}\
     else acts += '<button class="rd-btn" data-id="' + esc(t.id) + '" data-set="new">Move back to new</button>';
     return '<article class="rd-item"><div>' +
       '<div class="rd-meta"><span class="rd-tag' + (t.intent === 'Looking for a professional' ? ' hot' : '') + '">' + esc(t.intent) + '</span>' +
-      '<span>' + esc(tp.label) + '</span><span>r/' + esc(t.sub) + '</span><span>' + (t.posted ? esc(ago(t.posted)) : 'Date not confirmed') + '</span></div>' +
+      '<span>' + esc(tp.label) + '</span><span>r/' + esc(t.sub) + '</span><span>' + (t.posted ? esc(ago(t.posted)) : t.postedAbout ? 'Around ' + esc(day(t.postedAbout)) : 'Date not confirmed') + '</span></div>' +
       '<h3><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(t.title) + '</a></h3>' +
       '<p>' + esc(t.summary) + '</p>' +
       '<p class="rd-why">' + esc(t.why) + ' <span title="' + esc(t.ukEvidence) + '">' + esc(t.ukWhy) + ', ' + esc(t.fit) + '% match.</span></p>' +
