@@ -34,7 +34,7 @@
      REDDIT_MODEL          defaults to gpt-6.2-sol
      REDDIT_CRON           defaults to 42 6 * * 1,4 (Mondays and Thursdays 06:42)
      REDDIT_MAX_AGE_DAYS   defaults to 60
-     REDDIT_MIN_FIT        defaults to 70
+     REDDIT_MIN_FIT        defaults to 75
      REDDIT_MAX_CHECKS     defaults to 30, most threads opened in one run
      REDDIT_KEEP_DAYS      defaults to 90
      ADMIN_KEY             already set, guards the run button
@@ -153,10 +153,29 @@ function ageDays(isoDate, now){
   return d < -1 ? null : Math.max(0, d);
 }
 
+/* Reddit hands out ids in order, so a thread with no visible date can be placed
+   between the ones that have one. Returns a timestamp, or null with too little
+   to go on. `known` is [{ id, posted }]. */
+function estimatePosted(id, known, now){
+  const at = known.filter(k => k.posted).map(k => [parseInt(k.id, 36), Date.parse(k.posted + 'T12:00:00Z')]).sort((a, b) => a[0] - b[0]);
+  if (at.length < 4 || at[at.length - 1][1] - at[0][1] < 7 * 86400000) return null;
+  // The middle of every pairwise rate, so one wrong date cannot bend the line
+  const mid = a => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const rates = [];
+  at.forEach((a, i) => at.slice(i + 1).forEach(b => { if (b[0] > a[0]) rates.push((b[1] - a[1]) / (b[0] - a[0])); }));
+  const rate = mid(rates), n = parseInt(id, 36);
+  if (!(rate > 0)) return null;
+  const t = n * rate + mid(at.map(p => p[1] - p[0] * rate));
+  // Too far outside the dated ones to say
+  const span = at[at.length - 1][0] - at[0][0];
+  return n < at[0][0] - 2 * span || n > at[at.length - 1][0] + span ? null : Math.min(t, now || Date.now());
+}
+
 const tidy = (s, max) => {
   let t = String(s == null ? '' : s)
     .replace(/\/?\bu\/[A-Za-z0-9_-]+/g, 'the poster')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\s*\(\s*(?:https?:\/\/)?(?:www\.|old\.)?reddit\.com[^)]*\)/gi, '')   // source notes the model adds
     .replace(/\s*[–—]\s*/g, ', ')
     .replace(/\s+/g, ' ').trim();
   if (t.length > max) t = t.slice(0, max - 3).replace(/\s+\S*$/, '') + '...';
@@ -248,7 +267,7 @@ Judge only what is in the thread itself:
 - uk_evidence: a few words from the thread that show it is UK
 - genuine: true only for a real person with a real property question, problem or decision. False for adverts, self promotion, jobs, careers, study, news, jokes
 - open: false if it is locked, removed or archived
-- fit: how well the problem matches the service, 0 to 100. 90 or more means they need this exact service. 70 means a surveyor from the firm could give a useful answer. Below 50 means it only shares some words
+- fit: how well the problem matches the service, 0 to 100. 90 or more means they need this exact service. 75 means a chartered surveyor would be the right person to ask. Below 60 if it is mainly about tenancy rights, deposits, consumer law, mortgages, choosing whether to buy, or a small repair a tradesperson would handle. Below 50 if it only shares some words
 - intent: the closest option
 - summary: one or two plain sentences in your own words on what they need. No usernames, no copied sentences
 - why: one short sentence on why it matters to this service
@@ -264,7 +283,7 @@ function mountReddit(app, ctx){
   const { cron, storeGet, storePut } = ctx;
   const num = (name, dflt, min) => { const n = +(process.env[name] || dflt); return isNaN(n) ? dflt : Math.max(min, n); };
   const MAX_AGE    = num('REDDIT_MAX_AGE_DAYS', 60, 7);
-  const MIN_FIT    = num('REDDIT_MIN_FIT', 70, 0);
+  const MIN_FIT    = num('REDDIT_MIN_FIT', 75, 0);
   const MAX_CHECKS = num('REDDIT_MAX_CHECKS', 30, 1);
   const KEEP_DAYS  = num('REDDIT_KEEP_DAYS', 90, 14);
   const MODEL      = process.env.REDDIT_MODEL || 'gpt-6.2-sol';
@@ -402,6 +421,10 @@ function mountReddit(app, ctx){
         if (fit < MIN_FIT) return no('not relevant enough');
         const age = ageDays(j.posted, started);
         if (age !== null && age > MAX_AGE) return no('too old');
+        if (age === null) {
+          const guess = estimatePosted(c.id, before.threads.concat(added), started);
+          if (guess && started - guess > (MAX_AGE + 5) * 86400000) return no('too old');
+        }
         added.push({
           id: c.id, url: c.url, sub: c.sub, topic: c.topic.id,
           title: tidy(j.title, 180) || 'Reddit thread',
@@ -448,7 +471,13 @@ function mountReddit(app, ctx){
       lastGood: good.length ? good[good.length - 1].date : null,
       lastRun: last,
       topics: TOPICS.map(t => ({ id: t.id, label: t.label, services: t.services, url: t.url })),
-      threads: s.threads.slice().sort((a, b) => String(b.posted || '').localeCompare(String(a.posted || '')) || b.fit - a.fit)
+      // Anything already marked by the team stays, whatever it scored
+      threads: s.threads.filter(t => t.fit >= MIN_FIT || t.status !== 'new').map(t => {
+        const guess = t.posted ? null : estimatePosted(t.id, s.threads);
+        return Object.assign({}, t, { summary: tidy(t.summary, 400), why: tidy(t.why, 220), angle: tidy(t.angle, 400),
+          postedAbout: guess ? new Date(guess).toISOString().slice(0, 10) : null });
+      }).filter(t => !t.postedAbout || t.status !== 'new' || ageDays(t.postedAbout) <= MAX_AGE + 5)
+        .sort((a, b) => String(b.posted || b.postedAbout || '').localeCompare(String(a.posted || a.postedAbout || '')) || b.fit - a.fit)
     };
   }
 
@@ -497,4 +526,4 @@ function mountReddit(app, ctx){
 }
 
 module.exports = mountReddit;
-module.exports._test = { parseThread, subKind, ukCheck, ageDays, tidy, readSources, readJson, TOPICS };
+module.exports._test = { parseThread, subKind, ukCheck, ageDays, estimatePosted, tidy, readSources, readJson, TOPICS };

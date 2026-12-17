@@ -211,5 +211,5 @@ module.exports = function mountIdeas(app, ctx){
   cron.schedule(process.env.IDEAS_CRON || '24 7 * * *', () => { run(false); }, { timezone: 'Europe/London' });
   load();
   setTimeout(() => { run(false); }, +(process.env.BOOT_DELAY_MS || 90000));
-  return { current, run };
+  return { current, run, ask, pageId };
 };

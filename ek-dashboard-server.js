@@ -592,13 +592,14 @@ async function ga4Blogs(today, manual){
 /* ---------------------------------------------------------------------------
    SEARCH CONSOLE, per period
    --------------------------------------------------------------------------- */
-async function gscPeriod(webmasters, period, rowLimit){
+async function gscPeriod(webmasters, period, rowLimit, country){
   const res = await webmasters.searchanalytics.query({
     siteUrl: GSC_SITE_URL,
     requestBody: {
       startDate: period.start,
       endDate: period.end,
       dimensions: ['query'],
+      dimensionFilterGroups: country ? [{ filters: [{ dimension: 'country', operator: 'equals', expression: country }] }] : undefined,
       rowLimit: rowLimit || GSC_ROWS
     }
   });
@@ -2361,6 +2362,14 @@ const extras = require('./ek-extras')(app, {
    IDEAS: a fresh set every month. Everything is in ek-ideas.js.
    --------------------------------------------------------------------------- */
 ideas = require('./ek-ideas')(app, { cron, storeGet, storePut, readManual, getCache: () => cache, competitors: extras.competitors });
+
+/* ---------------------------------------------------------------------------
+   COMPETITION: measured figures for the Competition tab. See ek-competition.js.
+   --------------------------------------------------------------------------- */
+require('./ek-competition')(app, {
+  cron, storeGet, storePut, ideas, aiSummary: extras.aiSummary, isoWeekKey: extras.isoWeekKey,
+  searchTerms: (start, end) => gscPeriod(gscClient(), { start, end }, 5000, 'gbr')
+});
 
 /* ---------------------------------------------------------------------------
    REDDIT: UK conversations about EK's services, for the Reddit tab.
