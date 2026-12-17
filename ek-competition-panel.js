@@ -85,16 +85,16 @@ body.nxrd-view #panel-competition .cx-nxrd{display:block}\
 
   function google(){
     var s = data.search; if (!s) return '';
-    var list = s.services.filter(function(x){ return x.seen >= 20; }).sort(function(a, b){ return b.seen - a.seen; });
-    var quiet = s.services.filter(function(x){ return x.seen < 20; }).map(function(x){ return esc(x.name.toLowerCase()); });
+    var list = s.services.filter(function(x){ return x.searches; }).sort(function(a, b){ return b.pageOne - a.pageOne || b.seen - a.seen; });
+    var quiet = s.services.filter(function(x){ return !x.searches; }).map(function(x){ return esc(x.name.toLowerCase()); });
     if (!list.length) return '';
     return card('Where Earl Kendrick shows up on Google', day(s.from + 'T12:00:00', false) + ' to ' + day(s.to + 'T12:00:00'),
-      intro('UK searches grouped by service, without searches for the company name. Positions 1 to 10 are page one, and movement is against the 28 days before.') +
-      '<table class="cx-table"><thead><tr><th>Service</th><th class="n">Average position</th><th class="cx-sm">Movement</th><th class="n">Times seen</th><th class="n cx-sm">Clicks</th><th class="cx-sm last">Most common search</th></tr></thead><tbody>' +
+      intro('UK searches for each service, without searches for the company name. Movement compares the same searches with the 28 days before.') +
+      '<table class="cx-table"><thead><tr><th>Service</th><th class="n">Searches on page one</th><th>Best placed search</th><th class="n cx-sm">Position</th><th class="cx-sm">Movement</th><th class="n cx-sm last">Times seen</th></tr></thead><tbody>' +
       list.map(function(x){
-        var c = x.change, m = c == null ? '' : Math.abs(c) < .5 ? '<span class="cx-move">Steady</span>' : c > 0 ? '<span class="cx-move up">Up ' + c + '</span>' : '<span class="cx-move">Down ' + Math.abs(c) + '</span>';
-        return '<tr><td>' + esc(x.name) + '</td><td class="n">' + pos(x.position) + '</td><td class="cx-sm">' + m + '</td><td class="n">' + num(x.seen) + '</td><td class="n cx-sm">' + num(x.clicks) + '</td><td class="q cx-sm last">' + esc(x.top.term) + '</td></tr>'; }).join('') +
-      '</tbody></table>' + (quiet.length ? '<p class="cx-foot">Seen fewer than 20 times, so not ranked: ' + quiet.join(', ') + '.</p>' : ''));
+        var c = x.change, m = c == null ? '' : Math.abs(c) < 1 ? '<span class="cx-move">Steady</span>' : c > 0 ? '<span class="cx-move up">Up ' + c + '</span>' : '<span class="cx-move">Down ' + Math.abs(c) + '</span>';
+        return '<tr><td>' + esc(x.name) + '</td><td class="n">' + num(x.pageOne) + ' <span class="q">of ' + num(x.searches) + '</span></td><td class="q">' + (x.best ? esc(x.best.term) : 'None on page one yet') + '</td><td class="n cx-sm">' + (x.best ? pos(x.best.position) : '') + '</td><td class="cx-sm">' + m + '</td><td class="n cx-sm last">' + num(x.seen) + '</td></tr>'; }).join('') +
+      '</tbody></table><p class="cx-foot">Best placed means the most seen search that averages a page one position. Searches seen fewer than 5 times are left out.' + (quiet.length ? ' Nothing to show yet for ' + quiet.join(', ') + '.' : '') + '</p>');
   }
 
   function rankings(){
@@ -142,14 +142,12 @@ body.nxrd-view #panel-competition .cx-nxrd{display:block}\
   function news(){
     if (!data.latest.length) return '';
     return card('What competitors are up to', 'Newest first', '<div class="cx-news">' + data.latest.map(function(i){
-      return '<article class="cx-item"><div><b>' + esc(i.firm) + '</b>, ' + day(i.date + 'T12:00:00') + '</div><a href="' + esc(web(i.url)) + '" target="_blank" rel="noopener">' + esc(i.title) + '</a>' +
-        (i.response ? '<p>' + esc(i.response) + '</p>' : '') + '</article>'; }).join('') + '</div>');
+      return '<article class="cx-item"><div><b>' + esc(i.firm) + '</b>, ' + day(i.date + 'T12:00:00') + '</div><a href="' + esc(web(i.url)) + '" target="_blank" rel="noopener">' + esc(i.title) + '</a></article>'; }).join('') + '</div>');
   }
 
   function tiles(){
     var t = [], s = data.search, a = data.ai, p = data.publishing, u = data.authority;
-    if (s) { var l = s.services.filter(function(x){ return x.seen >= 20; }), one = l.filter(function(x){ return x.position <= 10; }).length;
-      if (l.length) t.push(tile('Services on Google page one', one + ' <small>of ' + l.length + '</small>', 'By average position')); }
+    if (s && s.searches) t.push(tile('Searches on Google page one', num(s.pageOne), 'Of ' + num(s.searches) + ' service searches EK appears for'));
     if (a) { var ek = a.firms.find(function(f){ return f.isEk; }), top = a.firms.filter(function(f){ return !f.isEk; })[0], n = ek ? ek.mentions : 0;
       t.push(tile('Named in AI answers', n + ' <small>of ' + a.answers + '</small>', !top || top.mentions < n ? 'More than any competitor' : top.mentions === n ? 'Level with ' + esc(top.name) : esc(top.name) + ' leads with ' + top.mentions)); }
     if (ekPosts != null) t.push(tile('Articles published', String(ekPosts), p[0] ? 'Last 90 days. ' + esc(p[0].name) + ' added ' + p[0].count + (p[0].atLeast ? ' or more' : '') : 'Last 90 days'));
