@@ -295,7 +295,7 @@ function mountCompetition(app, ctx){
   function openings(search, ai){
     const out = [];
     ((search || {}).services || []).filter(s => s.near && s.near.seen >= 20).sort((a, b) => b.near.seen - a.near.seen).slice(0, 3)
-      .forEach(s => out.push({ label: s.name, text: 'Position ' + Math.round(s.near.position) + ' for ' + s.near.term + ', seen ' + s.near.seen.toLocaleString('en-GB') + ' times. That is page two, so a stronger page could bring it onto page one.' }));
+      .forEach(s => out.push({ label: s.name, text: 'Average position ' + s.near.position + ' for ' + s.near.term + ', seen ' + s.near.seen.toLocaleString('en-GB') + ' times. ' + (s.near.position < 13 ? 'A small improvement would put it on page one.' : 'A stronger page could bring it onto page one.') }));
     const gap = ai && ai.prompts && ai.prompts.find(p => !p.error && !p.mentioned && (p.rivals || []).length) ;
     if (gap) out.push({ label: 'AI answers', text: gap.rivals.slice(0, 3).join(', ') + ' named but not Earl Kendrick for: ' + gap.prompt });
     return out.slice(0, 4);
